@@ -3,11 +3,12 @@
 #include <cmath>
 #include <cstdint>
 #include <vector>
-extern "C" void render(int w, int h, int n, int nf, const float* xyz,
+template<bool maskOnly>
+static void draw(int w, int h, int n, int nf, const float* xyz,
                         const int32_t* faces, const uint8_t* colors, const int32_t* ids,
                         uint8_t* out, int32_t* pick, const float* uv,
                         const uint8_t* texture, int tw, int th) {
-    std::vector<float> z(size_t(w)*h,-INFINITY);
+    std::vector<float> z(maskOnly ? 0 : size_t(w)*h,-INFINITY);
     for(int k=0;k<nf;k++){
         int i=faces[k*3],j=faces[k*3+1],l=faces[k*3+2];
         if(std::min({i,j,l})<0 || std::max({i,j,l})>=n)continue;
@@ -20,11 +21,18 @@ extern "C" void render(int w, int h, int n, int nf, const float* xyz,
         int y0=int(std::clamp(std::floor(std::min({a[1],b[1],c[1]})),0.f,float(h)));
         int y1=int(std::clamp(std::ceil(std::max({a[1],b[1],c[1]})),0.f,float(h)));
         for(int y=y0;y<y1;y++)for(int x=x0;x<x1;x++){
+            int p=y*w+x;
+            if constexpr(maskOnly) {
+                if(out[p])continue;
+            }
             float dx=x+.5f-a[0],dy=y+.5f-a[1];
             float u=(dx*vy-dy*vx)/det, v=(dy*ux-dx*uy)/det;
             if(u<-.00001f || v<-.00001f || u+v>1.00001f)continue;
+            if constexpr(maskOnly) {
+                out[p]=1;
+                continue;
+            }
             float depth=a[2]+u*(b[2]-a[2])+v*(c[2]-a[2]);
-            int p=y*w+x;
             if(depth<z[p])continue;
             z[p]=depth;
             pick[p]=ids[k];
@@ -41,4 +49,17 @@ extern "C" void render(int w, int h, int n, int nf, const float* xyz,
             }
         }
     }
+}
+
+extern "C" void render(int w, int h, int n, int nf, const float* xyz,
+                       const int32_t* faces, const uint8_t* colors, const int32_t* ids,
+                       uint8_t* out, int32_t* pick, const float* uv,
+                       const uint8_t* texture, int tw, int th) {
+    draw<false>(w,h,n,nf,xyz,faces,colors,ids,out,pick,uv,texture,tw,th);
+}
+
+// The fitter needs only the union of projected triangles, not colour or depth.
+extern "C" void coverage(int w, int h, int n, int nf, const float* xyz,
+                         const int32_t* faces, uint8_t* mask) {
+    draw<true>(w,h,n,nf,xyz,faces,nullptr,nullptr,mask,nullptr,nullptr,nullptr,0,0);
 }

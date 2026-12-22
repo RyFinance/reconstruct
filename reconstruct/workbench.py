@@ -5,8 +5,8 @@ from pathlib import Path
 
 import cv2 as cv
 import numpy as np
-from PySide6.QtCore import QPointF, Qt, Signal
-from PySide6.QtGui import QColor, QKeySequence, QPainter, QShortcut
+from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtGui import QColor, QKeySequence, QPainter, QPen, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMessageBox,
     QScrollArea,
+    QSpinBox,
     QSplitter,
     QTreeWidget,
     QTreeWidgetItem,
@@ -30,7 +31,17 @@ from PySide6.QtWidgets import (
 from . import studies
 from .dialogs import button, number
 from .parts import COUNTS, DEFAULTS, PALETTES, UNITLESS, assembly
-from .recognition import classify, crop, detect, estimate, guess, mask_for, tower
+from .recognition import (
+    classify,
+    crop,
+    detect,
+    estimate,
+    guess,
+    mask_for,
+    select_box,
+    tower,
+    trim_desk,
+)
 from .render import frame, geometry, iou, silhouette
 from .viewport import caption, qimage
 
@@ -52,21 +63,28 @@ def selector(names, selected):
 
 class Target(QLabel):
     point = Signal(int, int)
+    stroke = Signal(list, int)
+    box = Signal(tuple, tuple)
 
     def __init__(self):
         super().__init__()
         self.setAlignment(Qt.AlignCenter)
         self.setMinimumSize(490, 420)
         self.setCursor(Qt.CrossCursor)
+        self.setMouseTracking(True)
+        self.brush = 0
+        self.box_mode = False
+        self.hover = None
+        self.path = []
 
     def show_image(self, img):
-        self.img = img
+        self.img = qimage(img)
         self.update()
 
     def paintEvent(self, e):
         if not hasattr(self, "img"):
             return
-        h, w = self.img.shape[:2]
+        w, h = self.img.width(), self.img.height()
         self.factor = min(self.width() / w, self.height() / h)
         self.offset = QPointF(
             (self.width() - w * self.factor) / 2, (self.height() - h * self.factor) / 2
@@ -74,13 +92,65 @@ class Target(QLabel):
         p = QPainter(self)
         p.translate(self.offset)
         p.scale(self.factor, self.factor)
-        p.drawImage(0, 0, qimage(self.img))
+        p.drawImage(0, 0, self.img)
+        if self.box_mode and self.path:
+            p.setClipRect(self.img.rect())
+            p.setPen(QPen(QColor("#50efbd"), 2 / self.factor, Qt.DashLine))
+            p.drawRect(QRectF(self.path[0], self.path[-1]).normalized())
+        elif self.brush:
+            p.setClipRect(self.img.rect())
+            p.setRenderHint(QPainter.Antialiasing)
+            color = QColor("#50efbd" if self.brush > 0 else "#ff7958")
+            if self.path:
+                p.setPen(
+                    QPen(
+                        color, abs(self.brush), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin
+                    )
+                )
+                p.setOpacity(0.65)
+                if len(self.path) == 1:
+                    p.drawPoint(self.path[0])
+                else:
+                    p.drawPolyline(self.path)
+            if self.hover is not None:
+                p.setOpacity(1)
+                p.setPen(QPen(color, 1.5 / self.factor))
+                radius = abs(self.brush) / 2
+                p.drawEllipse(self.hover, radius, radius)
         p.end()
 
     def mousePressEvent(self, e):
+        if e.button() != Qt.LeftButton:
+            return
         pos = (e.position() - self.offset) / self.factor
-        if 0 <= pos.x() < self.img.shape[1] and 0 <= pos.y() < self.img.shape[0]:
-            self.point.emit(int(pos.x()), int(pos.y()))
+        if 0 <= pos.x() < self.img.width() and 0 <= pos.y() < self.img.height():
+            if self.brush or self.box_mode:
+                self.path = [pos]
+                self.update()
+            else:
+                self.point.emit(int(pos.x()), int(pos.y()))
+
+    def mouseMoveEvent(self, e):
+        if self.brush or self.box_mode:
+            self.hover = (e.position() - self.offset) / self.factor
+            if self.path:
+                self.path.append(self.hover)
+            self.update()
+
+    def leaveEvent(self, e):
+        self.hover = None
+        self.update()
+
+    def mouseReleaseEvent(self, e):
+        if e.button() == Qt.LeftButton and self.path:
+            self.path.append((e.position() - self.offset) / self.factor)
+            points = [(int(p.x()), int(p.y())) for p in self.path]
+            self.path = []
+            self.update()
+            if self.box_mode:
+                self.box.emit(points[0], points[-1])
+            elif self.brush:
+                self.stroke.emit(points, self.brush)
 
 
 class Subject(QDialog):
@@ -89,12 +159,40 @@ class Subject(QDialog):
         self.setWindowTitle("Reconstruct    /    Choose subject")
         self.resize(960, 630)
         self.img, self.info, self.labels, self.ids, self.kind = detect(Path(path))
-        self.mask = mask_for(self.ids)
+        self.original_mask = mask_for(self.ids)
+        self.edited_mask = None
+        self.strokes = []
         self.result_data = None
         row = QHBoxLayout(self)
         self.target = Target()
         self.target.point.connect(self.pick)
-        row.addWidget(self.target, 1)
+        self.target.stroke.connect(self.paint_mask)
+        self.target.box.connect(self.box_mask)
+        preview = QVBoxLayout()
+        row.addLayout(preview, 1)
+        tools = QHBoxLayout()
+        preview.addLayout(tools)
+        tools.addWidget(label("SELECTION", True))
+        self.tool = selector(
+            ["Pick object", "Box select", "Add", "Erase"], "Pick object"
+        )
+        self.tool.setToolTip(
+            "Pick a subject, draw a box around it, or paint to correct its outline."
+        )
+        self.diameter = QSpinBox()
+        self.diameter.setRange(2, 160)
+        self.diameter.setValue(28)
+        self.diameter.setSuffix(" px")
+        self.diameter.setToolTip("Brush diameter in the working image")
+        self.tool.currentIndexChanged.connect(self.update_preview)
+        self.diameter.valueChanged.connect(self.set_brush)
+        self.undo = button("Undo", self.undo_stroke)
+        self.reset = button("Reset", self.reset_mask)
+        QShortcut(QKeySequence.Undo, self, activated=self.undo_stroke)
+        for control in (self.tool, self.diameter, self.undo, self.reset):
+            tools.addWidget(control)
+        tools.addStretch()
+        preview.addWidget(self.target, 1)
         col = QVBoxLayout()
         row.addLayout(col)
         col.addWidget(label("01     /     SUBJECT", True))
@@ -120,6 +218,48 @@ class Subject(QDialog):
         col.addWidget(button("Cancel", self.reject))
         self.update_preview()
 
+    def set_brush(self):
+        tool = self.tool.currentText() if self.tool.isEnabled() else ""
+        self.target.box_mode = tool == "Box select"
+        direction = {"Add": 1, "Erase": -1}.get(tool, 0)
+        self.diameter.setEnabled(bool(direction))
+        self.target.brush = direction * self.diameter.value()
+        self.target.update()
+
+    def paint_mask(self, points, brush):
+        edited = self.mask.copy()
+        cv.polylines(edited, [np.int32(points)], False, int(brush > 0), abs(brush))
+        self.replace_mask(edited)
+
+    def box_mask(self, start, end):
+        try:
+            self.replace_mask(select_box(self.img, start, end))
+        except (ValueError, cv.error) as exc:
+            QMessageBox.information(self, "Box select", str(exc))
+
+    def replace_mask(self, edited):
+        if not np.array_equal(edited, self.mask):
+            self.strokes.append(self.edited_mask)
+            self.strokes = self.strokes[-16:]
+            self.edited_mask = edited
+        self.update_preview()
+
+    def undo_stroke(self):
+        if self.strokes and self.tool.isEnabled():
+            self.edited_mask = self.strokes.pop()
+            self.update_preview()
+
+    def automatic_mask(self):
+        mask = self.original_mask.copy()
+        if self.category() == "Desk":
+            trim_desk(mask)
+        return mask
+
+    def reset_mask(self):
+        self.edited_mask = None
+        self.strokes.clear()
+        self.update_preview()
+
     def manual(self):
         self.result_data = ("Manual",)
         self.accept()
@@ -131,16 +271,25 @@ class Subject(QDialog):
             labs, _ = classify(self.img[b : b + h, a : a + w], False)
             self.kind = guess(labs, mask)
             self.labels = labs
-            self.mask = mask
+            self.original_mask = mask
             self.choice.setCurrentIndex(0)
-            self.update_preview()
+            self.reset_mask()
         except ValueError as exc:
             QMessageBox.information(self, "Select object", str(exc))
 
-    def update_preview(self):
+    def category(self):
         k = self.choice.currentText()
-        if k == "Auto":
-            k = self.kind
+        return self.kind if k == "Auto" else k
+
+    def update_preview(self):
+        k = self.category()
+        self.mask = (
+            self.automatic_mask() if self.edited_mask is None else self.edited_mask
+        )
+        self.tool.setEnabled(k != "Interior")
+        self.set_brush()
+        self.undo.setEnabled(bool(self.strokes) and self.tool.isEnabled())
+        self.reset.setEnabled(self.edited_mask is not None and self.tool.isEnabled())
         self.detected.setText("Automatic choice    /    " + self.kind)
         self.tags.setText(
             "\n".join(
@@ -150,8 +299,8 @@ class Subject(QDialog):
             or "Geometry only"
         )
         image = self.img.copy()
-        if self.mask.any() and k != "Interior":
-            image[self.mask == 0] = image[self.mask == 0] * 0.5
+        if k != "Interior" and (self.mask.any() or self.original_mask.any()):
+            cv.copyTo(cv.convertScaleAbs(image, alpha=0.5), 1 - self.mask, image)
             cv.drawContours(
                 image,
                 cv.findContours(self.mask, cv.RETR_LIST, cv.CHAIN_APPROX_SIMPLE)[0],
@@ -162,7 +311,9 @@ class Subject(QDialog):
             cv.drawContours(
                 image,
                 cv.findContours(
-                    np.uint8((self.ids > 0) & (self.mask == 0)),
+                    np.uint8(
+                        (self.ids > 0) & (self.original_mask == 0) & (self.mask == 0)
+                    ),
                     cv.RETR_EXTERNAL,
                     cv.CHAIN_APPROX_SIMPLE,
                 )[0],
@@ -171,6 +322,18 @@ class Subject(QDialog):
                 2,
             )
         self.target.show_image(image)
+        if self.target.box_mode:
+            self.guidance.setText(
+                "Drag a box around the subject. Check the type above, then use Add or Erase to refine the outline."
+            )
+            return
+        if self.target.brush:
+            self.guidance.setText(
+                "Paint over missing areas to add them to the object."
+                if self.target.brush > 0
+                else "Paint over background areas to remove them from the object."
+            )
+            return
         self.guidance.setText(
             {
                 "Interior": "Open room concept. Dimensions and window placement require verification.",
@@ -183,9 +346,7 @@ class Subject(QDialog):
         )
 
     def run(self):
-        k = self.choice.currentText()
-        if k == "Auto":
-            k = self.kind
+        k = self.category()
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
             if k == "Façade":
@@ -194,8 +355,15 @@ class Subject(QDialog):
                 )
                 self.result_data = (k, m, flat)
             else:
-                mask = self.mask.copy()
-                s, scan = estimate(self.img, mask, k, self.info, self.labels)
+                mask = (
+                    self.original_mask.copy()
+                    if self.edited_mask is None
+                    else self.edited_mask.copy()
+                )
+                info = self.info.copy()
+                if k != "Interior" and self.edited_mask is not None:
+                    info["mask_edited"] = True
+                s, scan = estimate(self.img, mask, k, info, self.labels)
                 self.result_data = (k, s, mask, scan)
             self.accept()
         except Exception as exc:

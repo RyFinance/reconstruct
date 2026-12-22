@@ -12,13 +12,28 @@ from .parts import EVIDENCE
 
 
 @lru_cache(maxsize=1)
-def native():
+def _library():
     path = Path(sys.prefix) / "bin/reconstruct-raster-v2.dylib"
-    if not path.exists():
+    return ct.CDLL(str(path)) if path.exists() else None
+
+
+@lru_cache(maxsize=1)
+def native():
+    if _library() is None:
         return None
-    fn = ct.CDLL(str(path)).render
+    fn = _library().render
     fn.argtypes = [ct.c_int] * 4 + [ct.c_void_p] * 8 + [ct.c_int] * 2
     fn.restype = None
+    return fn
+
+
+@lru_cache(maxsize=1)
+def _coverage():
+    # Older installations still have the full renderer.
+    fn = getattr(_library(), "coverage", None)
+    if fn is not None:
+        fn.argtypes = [ct.c_int] * 4 + [ct.c_void_p] * 3
+        fn.restype = None
     return fn
 
 
@@ -44,7 +59,9 @@ def geometry(parts):
 def raster(
     points, faces, ids, colors, w, h, background=(228, 231, 230), uv=None, texture=None
 ):
-    out = np.full((h, w, 3), background, np.uint8)
+    # OpenCV's packed fill avoids broadcasting a Python tuple over every pixel.
+    out = np.empty((h, w, 3), np.uint8)
+    cv.rectangle(out, (0, 0), (w - 1, h - 1), background, cv.FILLED)
     pick = np.full((h, w), -1, np.int32)
     pts = np.ascontiguousarray(points, np.float32)
     if not np.isfinite(pts).all():
@@ -114,7 +131,7 @@ def frame(
             coords.append(part.uv)
             colors.append(np.full((len(m.faces), 3), 242))
             continue
-        coords.append(np.full((len(m.faces), 3, 2), -1, np.float32))
+        coords.append(None)
         if m.visual.defined and not (
             evidence or selected == part.name or part.evidence == "User-defined"
         ):
@@ -135,7 +152,16 @@ def frame(
         lit,
         w,
         h,
-        uv=np.vstack(coords) if texture is not None else None,
+        uv=np.vstack(
+            [
+                uv
+                if uv is not None
+                else np.full((len(part.mesh.faces), 3, 2), -1, np.float32)
+                for part, uv in zip(parts, coords, strict=True)
+            ]
+        )
+        if texture is not None
+        else None,
         texture=texture,
     )
     if selected:
@@ -157,8 +183,21 @@ def silhouette(geom, yaw, tilt, w, h, scale=None):
         scale = min(w / max(1e-6, np.ptp(p[:, 0])), h / max(1e-6, np.ptp(p[:, 1])))
     p = (p - (p.min(0) + p.max(0)) / 2) * scale
     p[:, :2] += [w / 2, h / 2]
-    _, idx = raster(p, f, ids, np.zeros((len(f), 3), np.uint8), w, h)
-    return idx >= 0, float(scale)
+    fn = _coverage()
+    if fn is None:
+        _, idx = raster(p, f, ids, np.zeros((len(f), 3), np.uint8), w, h)
+        return idx >= 0, float(scale)
+    pts = np.ascontiguousarray(p, np.float32)
+    faces = np.ascontiguousarray(f, np.int32)
+    if (
+        pts.shape != (len(p), 3)
+        or faces.shape != (len(f), 3)
+        or not np.isfinite(pts).all()
+    ):
+        raise ValueError("Invalid projection")
+    mask = np.zeros((h, w), np.bool_)
+    fn(w, h, len(pts), len(faces), pts.ctypes.data, faces.ctypes.data, mask.ctypes.data)
+    return mask, float(scale)
 
 
 def iou(a, b):

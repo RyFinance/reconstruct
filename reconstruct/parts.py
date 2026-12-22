@@ -218,6 +218,12 @@ class Part:
     group: str
 
 
+# The fit search builds hundreds of cuboids. Reuse topology, never mutable geometry.
+_UNIT_BOX = tm.creation.box()
+_CORNERS = np.asarray(_UNIT_BOX.vertices) + 0.5
+_TRIANGLES = np.asarray(_UNIT_BOX.faces)
+
+
 def assembly(s, scan=None):
     p = s.params
     parts = []
@@ -241,8 +247,11 @@ def assembly(s, scan=None):
     def box(name, x, y, z, a, b, c, color, ev="Inferred", group=None):
         if min(a, b, c) <= 0:
             raise ValueError(f"{name} has no volume")
-        mesh = tm.creation.box([a, b, c])
-        mesh.apply_translation([x + a / 2, y + b / 2, z + c / 2])
+        mesh = tm.Trimesh(
+            vertices=_CORNERS * [a, b, c] + [x, y, z],
+            faces=_TRIANGLES.copy(),
+            process=False,
+        )
         add(name, mesh, color, ev, group)
         return mesh
 
@@ -368,15 +377,13 @@ def assembly(s, scan=None):
         end = h - p["cap"]
         # Radius samples follow the photographed outline, with editable neck and shoulder.
         line = [[0, 0], [r * 0.86, 0]]
-        for i in range(1, 42):
-            u = i / 42
-            v = u * z
-            observed = (
-                np.interp(u, np.linspace(0, 1, len(s.profile)), s.profile)
-                if s.profile
-                else 1
-            )
-            line.append([float(np.clip(observed, 0.32, 1)) * r, v])
+        u = np.arange(1, 42) / 42
+        profile = (
+            np.interp(u, np.linspace(0, 1, len(s.profile)), s.profile)
+            if s.profile
+            else np.ones_like(u)
+        )
+        line.extend(np.column_stack((np.clip(profile, 0.32, 1) * r, u * z)).tolist())
         line.extend(
             [[r * 0.92, z], [neck, z + 0.52 * (end - z)], [neck, end], [0, end]]
         )

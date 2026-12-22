@@ -80,6 +80,43 @@ def mask_for(ids, point=None):
     return np.uint8(ids == pick)
 
 
+def select_box(image, start, end):
+    """Segment a user-drawn rectangle, even when no instance was detected."""
+    small = preview(image, 480)
+    h, w = small.shape[:2]
+    size = image.shape[1::-1]
+    a, b = np.sort(np.clip([start, end], 0, size), axis=0)
+    left, top = np.floor(a * [w, h] / size).astype(int)
+    right, bottom = np.ceil(b * [w, h] / size).astype(int)
+    rect = (left, top, right - left, bottom - top)
+    if min(rect[2:]) < 8 or rect[2] * rect[3] == w * h:
+        raise ValueError("Draw around the object and leave some background outside.")
+    mask = np.zeros((h, w), np.uint8)
+    cv.grabCut(small, mask, rect, None, None, 3, cv.GC_INIT_WITH_RECT)
+    # Keep separate parts, but drop isolated flecks that would stretch the crop.
+    count, ids, stats, _ = cv.connectedComponentsWithStats(mask & 1)
+    if count < 2:
+        raise ValueError("Try a tighter box or paint the object with Add.")
+    areas = stats[:, cv.CC_STAT_AREA]
+    areas[0] = 0
+    selected = np.uint8(areas >= 0.02 * areas.max())[ids]
+    result = cv.resize(selected, size, interpolation=cv.INTER_NEAREST)
+    result[: a[1]] = result[b[1] :] = 0
+    result[:, : a[0]] = result[:, b[0] :] = 0
+    crop(result)
+    return result
+
+
+def trim_desk(mask):
+    """Exclude a narrow monitor above the desktop from an automatic selection."""
+    x, y, w, h = cv.boundingRect(mask)
+    if min(w, h) < 12:
+        return
+    wide = np.flatnonzero(mask[y : y + h, x : x + w].mean(1) > 0.69)
+    if len(wide) and 0.1 * h < wide[0] < 0.5 * h:
+        mask[: y + int(wide[0])] = 0
+
+
 def crop(mask):
     x, y, w, h = cv.boundingRect(mask)
     if min(w, h) < 12:
@@ -130,10 +167,18 @@ def guess(labels, mask):
     return "Façade"
 
 
-def color(pixels):
-    if not len(pixels):
+def color(image, mask):
+    """Exact median RGB from three small histograms, without gathering all pixels."""
+    count = cv.countNonZero(mask)
+    if not count:
         return "#a69987"
-    return "#" + bytes(np.uint8(np.median(pixels, axis=0))).hex()
+    ranks = [(count - 1) // 2, count // 2]
+    channels = []
+    for channel in range(3):
+        hist = cv.calcHist([image], [channel], mask, [256], [0, 256])
+        low, high = np.searchsorted(hist.cumsum(), ranks, side="right")
+        channels.append((low + high) // 2)
+    return "#" + bytes(channels).hex()
 
 
 def facade_quad(img, mask):
@@ -204,18 +249,32 @@ def fit(s, m):
         > 0
     )
     h, w = target.shape
-    initial = geometry(assembly(s))
+    model = geometry(assembly(s))
 
     def score(mesh, yaw, tilt):
         pred, k = silhouette(mesh, yaw, tilt, w, h)
         return iou(pred, target), yaw, tilt, k
 
-    start = score(initial, 0, 0)
+    def refine_pose(mesh, pose, delta):
+        # Search around the winner before changing dimensions to compensate for
+        # camera angle. Off-axis legs and narrow slats are especially sensitive.
+        _, yaw, tilt, _ = pose
+        for dy in (-delta, 0, delta):
+            for dt in (-delta, 0, delta):
+                if dy or dt:
+                    trial = score(mesh, yaw + dy, tilt + dt)
+                    if trial[0] > pose[0]:
+                        pose = trial
+        return pose
+
+    start = score(model, 0, 0)
     best = start
     if s.kind != "Bottle":
         for yaw in [0, -12, 12, -25, 25]:
             for tilt in [0, 8, 16, 24]:
-                trial = score(initial, yaw, tilt)
+                if yaw == tilt == 0:
+                    continue
+                trial = score(model, yaw, tilt)
                 if trial[0] > best[0]:
                     best = trial
     # Coordinate search retains the current solution unless the mask fit improves.
@@ -228,28 +287,70 @@ def fit(s, m):
     }[s.kind]
     if s.kind == "Chair":
         keys += ["back_width", "depth"]
-    for step in [0.13, 0.055, 0.025]:
-        for key in keys:
-            keep = s.params.copy()
-            winner = keep
-            for factor in [1 - step, 1 + step]:
-                s.params = keep.copy()
-                s.params[key] *= factor
-                try:
-                    s.solve()
-                    trial = score(geometry(assembly(s)), best[1], best[2])
-                except ValueError:
-                    continue
-                if trial[0] > best[0]:
-                    best = trial
-                    winner = s.params
-            s.params = winner
-        if s.kind != "Bottle":
-            model = geometry(assembly(s))
-            for angle in np.arange(best[2] - 4, best[2] + 5, 2):
-                trial = score(model, best[1], float(angle))
-                if trial[0] > best[0]:
-                    best = trial
+
+    def search(model, best, adjust_yaw):
+        if adjust_yaw:
+            for delta in (5, 2, 1):
+                best = refine_pose(model, best, delta)
+        for step, delta in [(0.13, 3), (0.055, 1.5), (0.025, 0.75)]:
+            for key in keys:
+                keep = s.params.copy()
+                winner = keep
+                for factor in [1 - step, 1 + step]:
+                    s.params = keep.copy()
+                    s.params[key] *= factor
+                    try:
+                        s.solve()
+                        if s.params == keep:
+                            continue
+                        candidate = geometry(assembly(s))
+                        trial = score(candidate, best[1], best[2])
+                    except ValueError:
+                        continue
+                    if trial[0] > best[0]:
+                        best = trial
+                        winner = s.params
+                        model = candidate
+                s.params = winner
+            if s.kind != "Bottle":
+                if adjust_yaw:
+                    best = refine_pose(model, best, delta)
+                else:
+                    _, yaw, tilt, _ = best
+                    for offset in (-4, -2, 2, 4):
+                        trial = score(model, yaw, tilt + offset)
+                        if trial[0] > best[0]:
+                            best = trial
+        return best, s.params, model
+
+    # The same silhouette can be explained by a different pose or dimensions.
+    # Keep the fixed-yaw search as a second candidate for ambiguous fits.
+    original = s.params.copy()
+    coarse = best
+    best, params, fitted = search(model, coarse, s.kind != "Bottle")
+    if s.kind != "Bottle" and best[0] < 0.93:
+        s.params = original
+        alternate, alt_params, alt_model = search(model, coarse, False)
+
+        # A pixel at preview resolution can cover a gap between narrow slats.
+        # Compare both fits on the actual mask at the scale the editor will use.
+        def full_score(mesh, pose):
+            _, yaw, tilt, scale = pose
+            # Account for rounding of the downsampled frame on both sides.
+            pad = int(np.ceil(0.5 / ratio))
+            pred, _ = silhouette(
+                mesh,
+                yaw,
+                tilt,
+                m.shape[1] + 2 * pad,
+                m.shape[0] + 2 * pad,
+                scale / ratio,
+            )
+            return iou(pred, np.pad(m > 0, pad))
+
+        if full_score(alt_model, alternate) > full_score(fitted, best):
+            best, params = alternate, alt_params
+    s.params = params
     s.meta.update(
         initial_iou=start[0],
         fit_iou=best[0],
@@ -390,21 +491,15 @@ def estimate(img, mask, kind, info, labels):
             a, b = np.ptp(np.percentile(pts, [10, 90], axis=0), axis=0)
             p["width"] = float(np.clip(a / max(b, 1) * p["height"], 2400, 9500))
         meta["wall_line_count"] = len(pts)
-        meta["color"] = color(img[: h // 2].reshape(-1, 3))
+        meta["color"] = color(img[: h // 2], np.ones((h // 2, w), np.uint8))
         s.solve()
         return s, None
+    if kind == "Desk" and not meta.get("mask_edited"):
+        trim_desk(mask)
     (x, y, w, h), m = crop(mask)
     pixels = img[y : y + h, x : x + w]
-    if kind == "Desk":
-        # Ignore a narrow monitor sitting on top of a wider desk.
-        wide = np.flatnonzero(m.mean(1) > 0.69)
-        if len(wide) and 0.1 * h < wide[0] < 0.5 * h:
-            cut = int(wide[0])
-            mask[: y + cut] = 0
-            (x, y, w, h), m = crop(mask)
-            pixels = img[y : y + h, x : x + w]
     meta["bbox"] = [x, y, w, h]
-    meta["color"] = color(pixels[m > 0])
+    meta["color"] = color(pixels, m)
     frac = m.mean(1)
     ratio = w / h
     if kind == "Bottle":
@@ -419,7 +514,7 @@ def estimate(img, mask, kind, info, labels):
         s.profile = np.interp(
             np.linspace(h - 1, (1 - shoulder) * h, 60), np.arange(h), radius
         ).tolist()
-        meta["cap_color"] = color(pixels[: max(1, h // 14)][m[: max(1, h // 14)] > 0])
+        meta["cap_color"] = color(pixels[: max(1, h // 14)], m[: max(1, h // 14)])
     elif kind == "Chair":
         cuts = np.flatnonzero(
             (frac > 0.64) & (np.arange(h) > 0.32 * h) & (np.arange(h) < 0.78 * h)
@@ -448,6 +543,16 @@ def estimate(img, mask, kind, info, labels):
             sizes = np.diff(upper, axis=1).ravel() / 0.86
             if np.all(hi > sizes / 2) and np.all(hi < 1 - sizes / 2):
                 meta["slat_profile"] = np.column_stack((lo, hi, sizes)).tolist()
+        if "slat_profile" not in meta:
+            # A broad panel can exceed the assumed rail width. Preserve the
+            # observed fill instead of replacing it with a single thin post.
+            n = p["slats"]
+            fill = float(np.median(frac[h // 6 : h // 3]))
+            if fill > 0.45:
+                fraction = min(fill / 0.86, 1.0 if n == 1 else 0.9)
+                meta["slat_profile"] = [
+                    [(i + 0.5) / n, (i + 0.5) / n, fraction / n] for i in range(n)
+                ]
         p["leg_width"] = float(
             np.clip(np.median(frac[h * 4 // 5 : h * 9 // 10]) * p["width"] / 2, 18, 65)
         )
@@ -463,8 +568,8 @@ def estimate(img, mask, kind, info, labels):
         p["rise"] = p["wall_height"] * r / (1 - r)
         p["width"] = float(np.clip(ratio * (p["wall_height"] + p["rise"]), 4300, 22000))
         p["bays"] = max(2, round(p["width"] / 2800))
-        meta["roof_color"] = color(pixels[: h // 4][m[: h // 4] > 0])
-        meta["color"] = color(pixels[h // 2 :][m[h // 2 :] > 0])
+        meta["roof_color"] = color(pixels[: h // 4], m[: h // 4])
+        meta["color"] = color(pixels[h // 2 :], m[h // 2 :])
         house_features(pixels, m, p, meta)
     elif kind == "Relief":
         p["width"] = 500 * ratio
