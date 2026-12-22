@@ -32,6 +32,7 @@ def photo(path):
             "resolution": f"{im.width} × {im.height}",
             "orientation": info.get(274, 1),
             "focal_mm": str(exif.get(37386, "unknown")),
+            "equivalent_mm": float(exif.get(41989, 0) or 0),
             "camera": str(info.get(272, "unknown")),
             "depth": depth,
         }

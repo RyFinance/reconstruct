@@ -17,10 +17,11 @@ class Rules:
     height_per_leaf: tuple = (32, 75)
     width_per_leaf: tuple = (14, 36)
     projection: tuple = (0.15, 0.85)  # balcony depth / storey
+    adaptive: bool = False
 
     def validate(self):
         for key, pair in asdict(self).items():
-            if key != "strict" and not (
+            if key not in ("strict", "adaptive") and not (
                 len(pair) == 2 and 0 < pair[0] < pair[1] < 10000
             ):
                 raise ValueError(f"Invalid interval for {key}")
@@ -190,6 +191,95 @@ class Building:
                         f"{a[2]} and {b[2]} overlap or leave too little wall."
                     )
         return issues
+
+    def adapt(self):
+        """Fit the intersection of project priors and available wall space."""
+        r = self.rules
+        r.validate()
+        if not r.adaptive:
+            return []
+        changes = []
+
+        def adjust(obj, key, bounds):
+            lo, hi = bounds
+            if lo > hi:
+                raise ValueError(f"No feasible {key} range for this geometry.")
+            old = getattr(obj, key)
+            new = max(lo, min(old, hi))
+            if abs(new - old) > 1e-8:
+                changes.append(f"{key} {old:.4g} → {new:.4g}")
+                setattr(obj, key, new)
+
+        if "height" not in self.references and not self.module.exception:
+            adjust(self, "storey", r.storey)
+        if not (1 <= self.floors <= 120 and 1 <= self.bays <= 80):
+            raise ValueError("Invalid grid size")
+        centers = [self.x(b) for b in range(self.bays)]
+        spans = [
+            min(
+                centers[i] - centers[i - 1] if i else x * 2,
+                centers[i + 1] - x if i + 1 < self.bays else 2 * (self.width - x),
+            )
+            - 0.05
+            for i, x in enumerate(centers)
+        ]
+
+        def fit(v, span):
+            if v.kind == "empty" or v.exception:
+                return
+            width_limit = span - 2 * abs(v.dx)
+            if v.kind == "door":
+                adjust(v, "sill", (0, 0))
+                adjust(
+                    v,
+                    "h",
+                    (r.door_height[0], min(self.storey - 0.03, r.door_height[1])),
+                )
+                adjust(
+                    v,
+                    "w",
+                    (r.door_aspect[0] * v.h, min(width_limit, r.door_aspect[1] * v.h)),
+                )
+                adjust(
+                    v,
+                    "leaf",
+                    (
+                        max(
+                            r.leaf_mm[0] / 1000,
+                            v.h / r.height_per_leaf[1],
+                            v.w / r.width_per_leaf[1],
+                        ),
+                        min(
+                            r.leaf_mm[1] / 1000,
+                            v.h / r.height_per_leaf[0],
+                            v.w / r.width_per_leaf[0],
+                        ),
+                    ),
+                )
+            else:
+                adjust(
+                    v,
+                    "h",
+                    (0.1, min(self.storey - 0.03, width_limit / r.window_aspect[0])),
+                )
+                adjust(v, "sill", (0, self.storey - v.h - 0.025))
+                adjust(
+                    v,
+                    "w",
+                    (
+                        max(0.1, v.h * r.window_aspect[0]),
+                        min(width_limit, v.h * r.window_aspect[1]),
+                    ),
+                )
+            if v.balcony:
+                adjust(v, "balcony", tuple(x * self.storey for x in r.projection))
+
+        fit(self.module, min(spans))
+        for f in range(self.floors):
+            for b in range(self.bays):
+                if (key := address(f, b)) in self.edits:
+                    fit(self.edits[key], spans[b])
+        return changes
 
     def validate(self):
         issues = self.violations()

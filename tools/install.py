@@ -49,8 +49,8 @@ icon.save(resources / "Tower.icns")
 info = {
     "CFBundleName": "Reconstruct",
     "CFBundleIdentifier": "com.ryfinance.reconstruct",
-    "CFBundleVersion": "1",
-    "CFBundleShortVersionString": "0.1",
+    "CFBundleVersion": "2",
+    "CFBundleShortVersionString": "0.2",
     "CFBundleExecutable": "Reconstruct",
     "CFBundleIconFile": "Tower.icns",
     "CFBundlePackageType": "APPL",
@@ -64,6 +64,28 @@ subprocess.run(
         str(root / "tools/Depth.swift"),
         "-o",
         str(root / ".venv/bin/reconstruct-depth"),
+    ],
+    check=True,
+)
+subprocess.run(
+    [
+        "swiftc",
+        "-O",
+        str(root / "tools/Recognize.swift"),
+        "-o",
+        str(root / ".venv/bin/reconstruct-recognize"),
+    ],
+    check=True,
+)
+subprocess.run(
+    [
+        "clang++",
+        "-std=c++17",
+        "-O3",
+        "-dynamiclib",
+        str(root / "tools/Raster.cpp"),
+        "-o",
+        str(root / ".venv/bin/reconstruct-raster-v2.dylib"),
     ],
     check=True,
 )

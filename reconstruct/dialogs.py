@@ -189,6 +189,7 @@ class Capture(QDialog):
                 ):
                     return
                 self.model.rules.strict = False
+                self.model.rules.adaptive = False
             self.accept()
         except Exception as exc:
             QApplication.restoreOverrideCursor()
@@ -205,9 +206,18 @@ class RuleEditor(QDialog):
         self.fields = {}
         layout = QFormLayout(self)
         layout.addRow(QLabel("PROJECT PRIORS     /     MINIMUM     –     MAXIMUM"))
-        self.strict = QCheckBox("Block out-of-range edits except explicit overrides")
-        self.strict.setChecked(m.rules.strict)
-        layout.addRow(self.strict)
+        from PySide6.QtWidgets import QComboBox
+
+        self.mode = QComboBox()
+        self.mode.addItems(["Strict", "Adaptive", "Advisory"])
+        self.mode.setCurrentText(
+            "Adaptive"
+            if m.rules.adaptive
+            else "Strict"
+            if m.rules.strict
+            else "Advisory"
+        )
+        layout.addRow("Constraint mode", self.mode)
         for k, label in zip(
             list(asdict(m.rules))[1:],
             [

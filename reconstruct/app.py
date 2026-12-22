@@ -72,6 +72,7 @@ class Window(QMainWindow):
     def __init__(self):
         super().__init__()
         self.resize(1350, 870)
+        self.editors = []
         self.setMinimumSize(1060, 660)
         self.view = View()
         self.view.selected.connect(self.select)
@@ -109,6 +110,7 @@ class Window(QMainWindow):
         row.addWidget(heading(" R   /   RECONSTRUCT "))
         for name, fn in [
             ("Import photo", self.capture),
+            ("Scan", self.scan),
             ("Open", self.open),
             ("Save", self.save),
             ("Save as", lambda: self.save(True)),
@@ -130,7 +132,7 @@ class Window(QMainWindow):
         )
         self.scale.setToolTip("Drawing scale denominator on A3")
         row.addWidget(self.scale)
-        self.fmt = combo(["DXF", "PDF", "SVG", "GLB", "OBJ", "STL", "Dreambuilt JSON"])
+        self.fmt = combo(["DXF", "PDF", "SVG", "GLB", "OBJ", "STL", "STEP", "IFC", "Dreambuilt JSON"])
         row.addWidget(self.fmt)
         row.addWidget(button("Export", self.export))
         self.setMenuWidget(title)
@@ -306,6 +308,7 @@ class Window(QMainWindow):
         if self.model.height != m.height:
             m.references.pop("height", None)
         try:
+            changes = m.adapt()
             m.validate()
         except ValueError as e:
             self.warn(e)
@@ -315,6 +318,10 @@ class Window(QMainWindow):
         self.history.append((label, m))
         self.dirty = True
         self.goto(len(self.history) - 1)
+        if changes:
+            self.statusBar().showMessage(
+                "Adaptive    /    " + "    •    ".join(changes[:5])
+            )
 
     def properties(self):
         widget = QWidget()
@@ -428,7 +435,14 @@ class Window(QMainWindow):
         warnings = m.violations()
         main.addWidget(
             heading(
-                "PROPORTIONS    /    " + ("STRICT" if m.rules.strict else "ADVISORY")
+                "PROPORTIONS    /    "
+                + (
+                    "ADAPTIVE"
+                    if m.rules.adaptive
+                    else "STRICT"
+                    if m.rules.strict
+                    else "ADVISORY"
+                )
             )
         )
         text = "\n".join(
@@ -455,7 +469,8 @@ class Window(QMainWindow):
         dlg = RuleEditor(self, self.model)
         if dlg.exec():
             m = deepcopy(self.model)
-            m.rules.strict = dlg.strict.isChecked()
+            m.rules.strict = dlg.mode.currentText() != "Advisory"
+            m.rules.adaptive = dlg.mode.currentText() == "Adaptive"
             for key, vals in dlg.fields.items():
                 setattr(m.rules, key, tuple(n.value() for n in vals))
             self.commit(m, "Proportion rules")
@@ -499,9 +514,81 @@ class Window(QMainWindow):
         except Exception as exc:
             self.warn(exc)
 
-    def capture(self, again=False):
-        path = None
-        if not again:
+    def scan(self):
+        from PySide6.QtWidgets import QInputDialog
+
+        from .scan import import_scan
+
+        files = QFileDialog.getOpenFileNames(
+            self,
+            "2–12 overlapping photos in order • one depth set, video or mesh",
+            "",
+            "Scan (*.rscan *.jpg *.jpeg *.png *.heic *.heif *.mp4 *.mov *.avi *.m4v *.ply *.glb *.obj *.stl)",
+        )[0]
+        if not files:
+            return
+        baseline = 0
+        if len(files) >= 2:
+            baseline, ok = QInputDialog.getDouble(
+                self,
+                "Camera separation",
+                "Distance between the first two camera positions in mm (zero for relative scale)",
+                0,
+                0,
+                1000000,
+                2,
+            )
+            if not ok:
+                return
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            model, image, mesh = import_scan([Path(p) for p in files], baseline)
+            self.show_study([model], 0, image, None, mesh)
+        except Exception as exc:
+            self.warn(exc)
+        finally:
+            QApplication.restoreOverrideCursor()
+
+    def show_study(self, *args):
+        from .workbench import Editor
+
+        editor = Editor(*args)
+        self.editors.append(editor)
+        editor.destroyed.connect(
+            lambda: self.editors.remove(editor) if editor in self.editors else None
+        )
+        editor.show()
+        return editor
+
+    def import_photo(self, path):
+        from .workbench import Subject
+
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            dialog = Subject(self, path)
+        finally:
+            QApplication.restoreOverrideCursor()
+        if not dialog.exec():
+            return
+        kind, *data = dialog.result_data
+        if kind == "Manual":
+            return self.capture(manual_path=path)
+        if kind == "Façade":
+            if not self.safe():
+                return
+            model, flat = data
+            self.load_state(
+                [("Automatic reconstruction", model)], 0, dialog.img, flat, None
+            )
+            self.dirty = True
+            self.status()
+            return
+        model, mask, scan = data
+        return self.show_study([model], 0, dialog.img, mask, scan)
+
+    def capture(self, again=False, manual_path=None):
+        path = manual_path
+        if not again and not manual_path:
             path = QFileDialog.getOpenFileName(
                 self,
                 "Import photo",
@@ -511,6 +598,8 @@ class Window(QMainWindow):
             if not path:
                 return
         try:
+            if path and not manual_path:
+                return self.import_photo(path)
             dialog = Capture(self, path)
             if dialog.exec() and self.safe():
                 self.load_state(
@@ -551,9 +640,18 @@ class Window(QMainWindow):
             path = QFileDialog.getOpenFileName(
                 self, "Open project", "", "Reconstruct (*.recon)"
             )[0]
-        if path and self.safe():
+        if path:
             try:
-                self.load_state(*project.load(Path(path)), Path(path))
+                from zipfile import ZipFile
+
+                from . import studies
+
+                with ZipFile(path) as z:
+                    is_study = "study.json" in z.namelist()
+                if is_study:
+                    return self.show_study(*studies.load(Path(path)), Path(path))
+                if self.safe():
+                    self.load_state(*project.load(Path(path)), Path(path))
             except Exception as e:
                 self.warn(e)
 

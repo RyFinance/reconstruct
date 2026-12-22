@@ -1,0 +1,23 @@
+// !$*UTF8*$!
+{
+ archiveVersion = 1;
+ classes = {};
+ objectVersion = 56;
+ objects = {
+  B00000000000000000000001 = {isa = PBXProject; buildConfigurationList = B00000000000000000000002; compatibilityVersion = "Xcode 14.0"; developmentRegion = en; knownRegions = (en, Base); mainGroup = B00000000000000000000003; productRefGroup = B00000000000000000000004; projectDirPath = ""; projectRoot = ""; targets = (B00000000000000000000005); };
+  B00000000000000000000002 = {isa = XCConfigurationList; buildConfigurations = (B00000000000000000000006,B00000000000000000000007); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+  B00000000000000000000003 = {isa = PBXGroup; children = (B00000000000000000000008,B00000000000000000000004); sourceTree = "<group>"; };
+  B00000000000000000000004 = {isa = PBXGroup; children = (B00000000000000000000009); name = Products; sourceTree = "<group>"; };
+  B00000000000000000000005 = {isa = PBXNativeTarget; buildConfigurationList = B0000000000000000000000A; buildPhases = (B0000000000000000000000B); buildRules = (); dependencies = (); name = ReconstructCapture; productName = ReconstructCapture; productReference = B00000000000000000000009; productType = "com.apple.product-type.application"; };
+  B00000000000000000000006 = {isa = XCBuildConfiguration; buildSettings = {SDKROOT = iphoneos; IPHONEOS_DEPLOYMENT_TARGET = 16.0; SWIFT_VERSION = 5.0; SWIFT_OPTIMIZATION_LEVEL = "-Onone"; }; name = Debug; };
+  B00000000000000000000007 = {isa = XCBuildConfiguration; buildSettings = {SDKROOT = iphoneos; IPHONEOS_DEPLOYMENT_TARGET = 16.0; SWIFT_VERSION = 5.0; }; name = Release; };
+  B00000000000000000000008 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Capture.swift; sourceTree = "<group>"; };
+  B00000000000000000000009 = {isa = PBXFileReference; explicitFileType = wrapper.application; path = ReconstructCapture.app; sourceTree = BUILT_PRODUCTS_DIR; };
+  B0000000000000000000000A = {isa = XCConfigurationList; buildConfigurations = (B0000000000000000000000C,B0000000000000000000000D); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+  B0000000000000000000000B = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (B0000000000000000000000E); runOnlyForDeploymentPostprocessing = 0; };
+  B0000000000000000000000C = {isa = XCBuildConfiguration; buildSettings = {CODE_SIGN_STYLE = Automatic; CURRENT_PROJECT_VERSION = 2; GENERATE_INFOPLIST_FILE = YES; INFOPLIST_KEY_NSCameraUsageDescription = "Capture local photographs and scene depth for 3D reconstruction."; INFOPLIST_KEY_UILaunchScreen_Generation = YES; INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationLandscapeRight; INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES; MARKETING_VERSION = 0.2; PRODUCT_BUNDLE_IDENTIFIER = com.ryfinance.reconstructcapture; PRODUCT_NAME = ReconstructCapture; TARGETED_DEVICE_FAMILY = 1; }; name = Debug; };
+  B0000000000000000000000D = {isa = XCBuildConfiguration; buildSettings = {CODE_SIGN_STYLE = Automatic; CURRENT_PROJECT_VERSION = 2; GENERATE_INFOPLIST_FILE = YES; INFOPLIST_KEY_NSCameraUsageDescription = "Capture local photographs and scene depth for 3D reconstruction."; INFOPLIST_KEY_UILaunchScreen_Generation = YES; INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationLandscapeRight; INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES; MARKETING_VERSION = 0.2; PRODUCT_BUNDLE_IDENTIFIER = com.ryfinance.reconstructcapture; PRODUCT_NAME = ReconstructCapture; TARGETED_DEVICE_FAMILY = 1; }; name = Release; };
+  B0000000000000000000000E = {isa = PBXBuildFile; fileRef = B00000000000000000000008; };
+ };
+ rootObject = B00000000000000000000001;
+}

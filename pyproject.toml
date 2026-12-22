@@ -1,12 +1,18 @@
 [project]
 name = "reconstruct-cad"
-version = "0.1.0"
+version = "0.2.0"
 requires-python = ">=3.12,<3.14"
 license = "MIT"
 dependencies = [
- "numpy>=2,<3", "opencv-python-headless>=4.10,<5",
- "pyside6-essentials>=6.8,<6.12", "pillow>=11", "pillow-heif>=0.20",
- "ezdxf>=1.4,<2", "trimesh>=4.5,<5"
+ "numpy>=2,<3",
+ "opencv-python-headless>=4.10,<5",
+ "pyside6-essentials>=6.8,<6.12",
+ "pillow>=11",
+ "pillow-heif>=0.20",
+ "ezdxf>=1.4,<2",
+ "trimesh>=4.5,<5",
+ "cadquery-ocp-novtk>=7.9.3,<8",
+ "ifcopenshell>=0.8.3,<0.9",
 ]
 [dependency-groups]
 dev = ["pytest>=8","ruff","pypdf"]

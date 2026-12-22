@@ -295,6 +295,9 @@ def dreambuilt(m):
 def export(m, path, imperial=False, scale=0):
     m.validate()
     match path.suffix:
+        case ".step" | ".ifc":
+            from .exchange import ifc, step
+            (step if path.suffix==".step" else ifc)(m,path)
         case ".dxf":
             dxf(m, path)
         case ".pdf" | ".svg":
